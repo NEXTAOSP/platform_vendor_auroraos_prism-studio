@@ -171,6 +171,7 @@ class PrismSystemBridge(private val context: Context) {
     fun writeActiveNotifications(spec: SystemNotificationsSpec): Boolean =
         writeActiveJson("notifications.json", json.encodeToString(spec))
 
+    @Synchronized
     private fun writeActiveJson(fileName: String, content: String): Boolean {
         val warnings = mutableListOf<String>()
         val root = resolveWritableRoot(warnings) ?: return false
@@ -198,6 +199,7 @@ class PrismSystemBridge(private val context: Context) {
         }
     }
 
+    @Synchronized
     fun apply(
         pack: PrismPack,
         applyWallpaper: Boolean = true,
@@ -231,6 +233,7 @@ class PrismSystemBridge(private val context: Context) {
         )
     }
 
+    @Synchronized
     fun restoreDefaults(): BridgeApplyReport {
         val warnings = mutableListOf<String>()
         val generation = nextGeneration()
@@ -238,7 +241,15 @@ class PrismSystemBridge(private val context: Context) {
         val root = resolveWritableRoot(warnings)
         if (root != null) {
             val activeDir = File(root, ACTIVE_SUBDIR)
-            if (activeDir.exists()) activeDir.deleteRecursively()
+            if (activeDir.exists()) {
+                val oldDir = File(root, ".active-old-$generation")
+                if (oldDir.exists()) oldDir.deleteRecursively()
+                if (activeDir.renameTo(oldDir)) {
+                    oldDir.deleteRecursively()
+                } else {
+                    activeDir.deleteRecursively()
+                }
+            }
             writeWorldReadable(File(root, GENERATION_FILE), generation.toString().toByteArray())
         }
 
