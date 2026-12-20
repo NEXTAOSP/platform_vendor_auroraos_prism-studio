@@ -35,7 +35,8 @@ float circleMap(float x) {
 half4 main(float2 coord) {
     float2 size = max(resolution, float2(2.0));
     float2 halfSize = size * 0.5;
-    float radius = clamp(corner, 4.0, min(halfSize.x, halfSize.y));
+    float maxR = max(min(halfSize.x, halfSize.y), 1.0);
+    float radius = clamp(corner, min(4.0, maxR), maxR);
     float refractionHeight = min(14.0, min(halfSize.x, halfSize.y) * 0.45);
     float refractionAmount = 3.2 + press * 1.4;
     float chromaticAberration = 0.16 + press * 0.08;
