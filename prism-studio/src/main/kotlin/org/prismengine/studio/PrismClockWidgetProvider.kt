@@ -215,7 +215,17 @@ class PrismClockWidgetProvider : AppWidgetProvider() {
             add(Calendar.MINUTE, 1)
         }
         val pi = tickPendingIntent(context)
-        alarm.set(AlarmManager.RTC, cal.timeInMillis, pi)
+        val exactScheduled = if (alarm.canScheduleExactAlarms()) {
+            runCatching {
+                alarm.setExactAndAllowWhileIdle(AlarmManager.RTC, cal.timeInMillis, pi)
+                true
+            }.getOrDefault(false)
+        } else {
+            false
+        }
+        if (!exactScheduled) {
+            alarm.set(AlarmManager.RTC, cal.timeInMillis, pi)
+        }
     }
 
     private fun cancelTick(context: Context) {
