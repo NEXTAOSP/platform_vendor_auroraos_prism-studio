@@ -124,7 +124,9 @@ object MtzToPrismConverter {
                     val read = input.read(buf)
                     if (read < 0) break
                     total += read
-                    require(total <= MAX_ARCHIVE_BYTES) { "MTZ archive exceeds 32 MiB limit" }
+                    require(total <= MAX_ARCHIVE_BYTES) {
+                        "MTZ archive exceeds ${MAX_ARCHIVE_BYTES / (1024 * 1024)} MiB limit"
+                    }
                     out.write(buf, 0, read)
                 }
             }
@@ -179,11 +181,13 @@ object MtzToPrismConverter {
                 if (name.startsWith("fonts/") || name.startsWith("wallpaper/") || name == "boots/bootanimation.zip") {
                     if (name == "boots/bootanimation.zip") {
                         val content = readBoundedOrNull(zip.getInputStream(entry), MAX_BOOTANIM_BYTES)
-                        if (content != null && isZipPayload(content)) {
+                        if (content != null && isZipPayload(content) && isSafeBootAnimationZip(content)) {
                             val resPath = "resources/${sha256(content)}.zip"
                             resources[resPath] = content
                             bootAnimArchive = resPath
                             parsedModules.add("boots/bootanimation.zip")
+                        } else {
+                            unmappedModules.add("boots/bootanimation.zip")
                         }
                         continue
                     }
@@ -790,23 +794,22 @@ object MtzToPrismConverter {
         systemDocs: Map<String, JsonObject>,
         resources: Map<String, ByteArray>,
     ) {
-        val json = Json { prettyPrint = true }
         ZipOutputStream(destination.outputStream().buffered()).use { zip ->
             fun put(name: String, bytes: ByteArray) {
                 zip.putNextEntry(ZipEntry(name).apply { time = 0 })
                 zip.write(bytes)
                 zip.closeEntry()
             }
-            put("manifest.json", json.encodeToString(manifest).toByteArray())
-            put("archetype.json", json.encodeToString(archetype).toByteArray())
-            put("motion.json", json.encodeToString(motion).toByteArray())
-            put("tokens.json", json.encodeToString(tokens).toByteArray())
-            put("properties.json", json.encodeToString(properties).toByteArray())
+            put("manifest.json", manifest.toString().toByteArray())
+            put("archetype.json", archetype.toString().toByteArray())
+            put("motion.json", motion.toString().toByteArray())
+            put("tokens.json", tokens.toString().toByteArray())
+            put("properties.json", properties.toString().toByteArray())
             appOverrides.toSortedMap().forEach { (pkg, obj) ->
-                put("apps/$pkg/tokens.json", json.encodeToString(obj).toByteArray())
+                put("apps/$pkg/tokens.json", obj.toString().toByteArray())
             }
             systemDocs.toSortedMap().forEach { (doc, obj) ->
-                put("system/$doc.json", json.encodeToString(obj).toByteArray())
+                put("system/$doc.json", obj.toString().toByteArray())
             }
             resources.toSortedMap().forEach { (path, bytes) ->
                 put(path, bytes)
@@ -878,5 +881,33 @@ object MtzToPrismConverter {
             put("ScaleX", "1 - .025 * press")
             put("ScaleY", "1 - .025 * press")
         }
+    }
+
+    private fun isSafeBootAnimationZip(content: ByteArray): Boolean {
+        var hasDesc = false
+        var entries = 0
+        return runCatching {
+            ZipInputStream(ByteArrayInputStream(content)).use { zis ->
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    entries++
+                    if (entries > 512) return false
+                    val name = entry.name
+                    if (name.startsWith("/") || name.contains("..")) return false
+                    if (!entry.isDirectory) {
+                        val lower = name.lowercase(Locale.ROOT)
+                        if (lower == "desc.txt") {
+                            hasDesc = true
+                        } else {
+                            val ok = lower.endsWith(".png") || lower.endsWith(".jpg") ||
+                                lower.endsWith(".jpeg") || lower.endsWith(".webp") || lower.endsWith(".wav")
+                            if (!ok) return false
+                        }
+                    }
+                    zis.closeEntry()
+                }
+            }
+            hasDesc && entries in 2..512
+        }.getOrDefault(false)
     }
 }
