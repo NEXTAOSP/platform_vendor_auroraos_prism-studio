@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.prismengine.studio
 
+import android.content.Intent
 import android.database.ContentObserver
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -74,7 +77,7 @@ import org.prismengine.runtime.SystemGlassSpec
  *
  * Unifies:
  * - Curated Prism QS presets (Stock A17, Mist Frosted, Prism Liquid Glass, iOS Fusion)
- * - MistOS 17 / Axion Compose QS layout, panel mode, header, sliders, blur, and image fill
+ * - MistOS 17 / Axion Compose QS layout, panel mode, header, sliders, blur, and image fill picker
  * - RisingOS Compose QS Widgets embedded inside `AxQsMixedGrid` (toggle, span, reorder, pager)
  * - Prism surface material, active/inactive tile radii, rim glow, and Recoil spring physics
  */
@@ -126,6 +129,23 @@ private fun QsStudioRoot(
     var glass by remember { mutableStateOf(SystemGlassSpec()) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var activeTab by rememberSaveable { mutableStateOf(QsStudioTab.PRESETS) }
+
+    val imageFillPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            }
+            AuroraQsContract.writeSecureString(context, AuroraQsContract.KEY_AX_QS_IMAGE_FILL_URI, uri.toString())
+            AuroraQsContract.writeSecureBool(context, AuroraQsContract.KEY_AX_QS_IMAGE_FILL_ENABLED, true)
+            config = AuroraQsContract.read(context.contentResolver)
+            statusMessage = "已应用 MistOS 激活磁贴与滑块自定义贴图"
+        }
+    }
 
     LaunchedEffect(bridge) {
         glass = withContext(Dispatchers.IO) {
@@ -289,6 +309,14 @@ private fun QsStudioRoot(
                                 AuroraQsContract.writeSecureBool(context, AuroraQsContract.KEY_AX_QS_IMAGE_FILL_ENABLED, enabled)
                                 config = config.copy(imageFillEnabled = enabled)
                             },
+                            onPickImageFill = {
+                                imageFillPicker.launch(arrayOf("image/*"))
+                            },
+                            onClearImageFill = {
+                                AuroraQsContract.writeSecureString(context, AuroraQsContract.KEY_AX_QS_IMAGE_FILL_URI, "")
+                                AuroraQsContract.writeSecureBool(context, AuroraQsContract.KEY_AX_QS_IMAGE_FILL_ENABLED, false)
+                                refreshConfig("已清除自定义贴图")
+                            },
                             onGlassQsToggle = { enabled ->
                                 val next = glass.copy(enabled = if (enabled) true else glass.enabled, qs = enabled)
                                 glass = next
@@ -439,7 +467,6 @@ private fun QsPreviewStage(
             .padding(14.dp),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            // Header row
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -464,7 +491,6 @@ private fun QsPreviewStage(
                 )
             }
 
-            // RisingOS Compose Widgets preview inside AxQsMixedGrid
             if (config.widgetsEnabled && config.widgetSpecs.isNotEmpty()) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -536,7 +562,6 @@ private fun QsPreviewStage(
                 }
             }
 
-            // Sample QS Tiles Row
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -594,6 +619,8 @@ private fun PresetsAndSurfacePanel(
     onTileRadiusActive: (Int) -> Unit,
     onTileRadiusInactive: (Int) -> Unit,
     onImageFillToggle: (Boolean) -> Unit,
+    onPickImageFill: () -> Unit,
+    onClearImageFill: () -> Unit,
     onGlassQsToggle: (Boolean) -> Unit,
     onResetAll: () -> Unit,
 ) {
@@ -627,10 +654,28 @@ private fun PresetsAndSurfacePanel(
         )
         QsToggleRow(
             title = "激活磁贴与滑块自定义图片填充（MistOS）",
-            subtitle = "用自选图片替代主色填充激活态磁贴与滑块",
+            subtitle = if (config.imageFillUri.isNotBlank()) "已设置贴图，自动计算前景反差色" else "用自选图片替代主色填充激活态磁贴与滑块",
             checked = config.imageFillEnabled,
             onCheckedChange = onImageFillToggle,
         )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Button(
+                onClick = onPickImageFill,
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("选择填充图片")
+            }
+            OutlinedButton(
+                onClick = onClearImageFill,
+                enabled = config.imageFillUri.isNotBlank(),
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("清除贴图")
+            }
+        }
         QsIntSliderRow("QS 背景模糊半径", "${config.blurRadiusPct}%", config.blurRadiusPct, 0..100, onBlurPct)
         QsIntSliderRow("方向性发光描边强度", "${config.rimGlowPct}%", config.rimGlowPct, 0..100, onRimGlowPct)
         QsIntSliderRow("激活磁贴圆角", "${config.tileRadiusActiveDp} dp", config.tileRadiusActiveDp, 8..32, onTileRadiusActive)
