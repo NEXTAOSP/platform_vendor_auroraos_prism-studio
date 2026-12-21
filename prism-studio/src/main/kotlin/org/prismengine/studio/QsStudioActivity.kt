@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.prismengine.studio
 
-import android.content.Intent
+import android.content.ContentValues
+import android.content.Context
 import android.database.ContentObserver
+import android.net.Uri
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -77,9 +81,10 @@ import org.prismengine.runtime.SystemGlassSpec
  *
  * Unifies:
  * - Curated Prism QS presets (Stock A17, Mist Frosted, Prism Liquid Glass, iOS Fusion)
- * - MistOS 17 / Axion Compose QS layout, panel mode, header, sliders, blur, and image fill picker
- * - RisingOS Compose QS Widgets embedded inside `AxQsMixedGrid` (toggle, span, reorder, pager)
- * - Prism surface material, active/inactive tile radii, rim glow, and Recoil spring physics
+ * - MistOS 17 / Axion Compose QS layout (QQS/QS columns & rows), panel mode, header, sliders,
+ *   blur, and MediaStore-copied image fill readable by SystemUI across reboots
+ * - RisingOS Compose QS Widgets embedded inside `AxQsMixedGrid` (toggle, reorder, span, pager, haptics)
+ * - Prism surface material, active/inactive tile & slider radii, rim glow, and Recoil spring physics
  */
 class QsStudioActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -132,18 +137,29 @@ private fun QsStudioRoot(
 
     val imageFillPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri != null) {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                )
+    ) { pickedUri ->
+        if (pickedUri != null) {
+            scope.launch {
+                val persisted = withContext(Dispatchers.IO) {
+                    copyImageToSharedMediaStore(context, pickedUri)
+                }
+                if (persisted != null) {
+                    AuroraQsContract.writeSecureString(
+                        context,
+                        AuroraQsContract.KEY_AX_QS_IMAGE_FILL_URI,
+                        persisted.toString(),
+                    )
+                    AuroraQsContract.writeSecureBool(
+                        context,
+                        AuroraQsContract.KEY_AX_QS_IMAGE_FILL_ENABLED,
+                        true,
+                    )
+                    config = AuroraQsContract.read(context.contentResolver)
+                    statusMessage = "已保存至 Pictures/QSTileImage 并同步至 SystemUI"
+                } else {
+                    statusMessage = "图片导入失败，请重试其他图片"
+                }
             }
-            AuroraQsContract.writeSecureString(context, AuroraQsContract.KEY_AX_QS_IMAGE_FILL_URI, uri.toString())
-            AuroraQsContract.writeSecureBool(context, AuroraQsContract.KEY_AX_QS_IMAGE_FILL_ENABLED, true)
-            config = AuroraQsContract.read(context.contentResolver)
-            statusMessage = "已应用 MistOS 激活磁贴与滑块自定义贴图"
         }
     }
 
@@ -289,21 +305,25 @@ private fun QsStudioRoot(
                                 AuroraQsContract.writeSecureString(context, AuroraQsContract.KEY_PRISM_PRESET, "custom")
                                 refreshConfig()
                             },
-                            onBlurPct = { pct ->
-                                AuroraQsContract.writeSecureInt(context, AuroraQsContract.KEY_SYSTEM_BLUR_RADIUS_PCT, pct)
-                                config = config.copy(blurRadiusPct = pct)
+                            onBlurPreview = { pct -> config = config.copy(blurRadiusPct = pct) },
+                            onBlurCommit = {
+                                AuroraQsContract.writeSecureInt(context, AuroraQsContract.KEY_SYSTEM_BLUR_RADIUS_PCT, config.blurRadiusPct)
                             },
-                            onRimGlowPct = { pct ->
-                                AuroraQsContract.writeSecureInt(context, AuroraQsContract.KEY_PRISM_RIM_GLOW_PCT, pct)
-                                config = config.copy(rimGlowPct = pct)
+                            onRimGlowPreview = { pct -> config = config.copy(rimGlowPct = pct) },
+                            onRimGlowCommit = {
+                                AuroraQsContract.writeSecureInt(context, AuroraQsContract.KEY_PRISM_RIM_GLOW_PCT, config.rimGlowPct)
                             },
-                            onTileRadiusActive = { dp ->
-                                AuroraQsContract.writeSecureInt(context, AuroraQsContract.KEY_PRISM_TILE_RADIUS_ACTIVE, dp)
-                                config = config.copy(tileRadiusActiveDp = dp)
+                            onTileRadiusActivePreview = { dp -> config = config.copy(tileRadiusActiveDp = dp) },
+                            onTileRadiusActiveCommit = {
+                                AuroraQsContract.writeSecureInt(context, AuroraQsContract.KEY_PRISM_TILE_RADIUS_ACTIVE, config.tileRadiusActiveDp)
                             },
-                            onTileRadiusInactive = { dp ->
-                                AuroraQsContract.writeSecureInt(context, AuroraQsContract.KEY_PRISM_TILE_RADIUS_INACTIVE, dp)
-                                config = config.copy(tileRadiusInactiveDp = dp)
+                            onTileRadiusInactivePreview = { dp -> config = config.copy(tileRadiusInactiveDp = dp) },
+                            onTileRadiusInactiveCommit = {
+                                AuroraQsContract.writeSecureInt(context, AuroraQsContract.KEY_PRISM_TILE_RADIUS_INACTIVE, config.tileRadiusInactiveDp)
+                            },
+                            onSliderRadiusPreview = { dp -> config = config.copy(sliderRadiusDp = dp) },
+                            onSliderRadiusCommit = {
+                                AuroraQsContract.writeSecureInt(context, AuroraQsContract.KEY_PRISM_SLIDER_RADIUS, config.sliderRadiusDp)
                             },
                             onImageFillToggle = { enabled ->
                                 AuroraQsContract.writeSecureBool(context, AuroraQsContract.KEY_AX_QS_IMAGE_FILL_ENABLED, enabled)
@@ -338,17 +358,32 @@ private fun QsStudioRoot(
                                 AuroraQsContract.writeSecureBool(context, AuroraQsContract.KEY_AX_QS_QUICK_PANEL_ON_LEFT, left)
                                 config = config.copy(quickPanelOnLeft = left)
                             },
-                            onQsColumns = { cols ->
-                                AuroraQsContract.writeSecureInt(context, AuroraQsContract.KEY_AX_QS_TILE_COLUMNS, cols)
-                                config = config.copy(qsTileColumns = cols)
+                            onQqsColumnsPreview = { cols -> config = config.copy(qqsTileColumns = cols) },
+                            onQqsColumnsCommit = {
+                                AuroraQsContract.writeSecureInt(context, AuroraQsContract.KEY_AX_QQS_TILE_COLUMNS, config.qqsTileColumns)
                             },
-                            onQsRows = { rows ->
-                                AuroraQsContract.writeSecureInt(context, AuroraQsContract.KEY_AX_QS_TILE_ROWS, rows)
-                                config = config.copy(qsTileRows = rows)
+                            onQqsRowsPreview = { rows -> config = config.copy(qqsTileRows = rows) },
+                            onQqsRowsCommit = {
+                                AuroraQsContract.writeSecureInt(context, AuroraQsContract.KEY_AX_QQS_TILE_ROWS, config.qqsTileRows)
                             },
-                            onHeaderMargin = { dp ->
-                                AuroraQsContract.writeSecureInt(context, AuroraQsContract.KEY_AX_QS_HEADER_TOP_MARGIN, dp)
-                                config = config.copy(headerTopMarginDp = dp)
+                            onQsColumnsPreview = { cols -> config = config.copy(qsTileColumns = cols) },
+                            onQsColumnsCommit = {
+                                AuroraQsContract.writeSecureInt(context, AuroraQsContract.KEY_AX_QS_TILE_COLUMNS, config.qsTileColumns)
+                            },
+                            onQsRowsPreview = { rows -> config = config.copy(qsTileRows = rows) },
+                            onQsRowsCommit = {
+                                AuroraQsContract.writeSecureInt(context, AuroraQsContract.KEY_AX_QS_TILE_ROWS, config.qsTileRows)
+                            },
+                            onControlColumnsPreview = { cols ->
+                                config = config.copy(qqsControlColumns = cols, qsControlColumns = cols)
+                            },
+                            onControlColumnsCommit = {
+                                AuroraQsContract.writeSecureInt(context, AuroraQsContract.KEY_AX_QQS_CONTROL_COLUMNS, config.qqsControlColumns)
+                                AuroraQsContract.writeSecureInt(context, AuroraQsContract.KEY_AX_QS_CONTROL_COLUMNS, config.qsControlColumns)
+                            },
+                            onHeaderMarginPreview = { dp -> config = config.copy(headerTopMarginDp = dp) },
+                            onHeaderMarginCommit = {
+                                AuroraQsContract.writeSecureInt(context, AuroraQsContract.KEY_AX_QS_HEADER_TOP_MARGIN, config.headerTopMarginDp)
                             },
                             onShowLabels = { show ->
                                 AuroraQsContract.writeSecureBool(context, AuroraQsContract.KEY_AX_QS_SHOW_TILE_LABELS, show)
@@ -394,9 +429,13 @@ private fun QsStudioRoot(
                                 AuroraQsContract.writeSecureBool(context, AuroraQsContract.KEY_WIDGETS_SHARE_IMAGE_FILL, enabled)
                                 config = config.copy(widgetsShareImageFill = enabled)
                             },
-                            onWidgetRadius = { dp ->
-                                AuroraQsContract.writeSecureInt(context, AuroraQsContract.KEY_PRISM_WIDGET_RADIUS, dp)
-                                config = config.copy(widgetRadiusDp = dp)
+                            onHaptics = { enabled ->
+                                AuroraQsContract.writeSecureBool(context, AuroraQsContract.KEY_WIDGETS_HAPTICS, enabled)
+                                config = config.copy(widgetsHaptics = enabled)
+                            },
+                            onWidgetRadiusPreview = { dp -> config = config.copy(widgetRadiusDp = dp) },
+                            onWidgetRadiusCommit = {
+                                AuroraQsContract.writeSecureInt(context, AuroraQsContract.KEY_PRISM_WIDGET_RADIUS, config.widgetRadiusDp)
                             },
                             onUpdateSpecs = { specs ->
                                 val serialized = AuroraQsContract.serializeWidgetSpecs(specs)
@@ -419,13 +458,13 @@ private fun QsStudioRoot(
                                 AuroraQsContract.writeSecureString(context, AuroraQsContract.KEY_PRISM_TILE_TOGGLE_ANIM, anim)
                                 config = config.copy(tileToggleAnim = anim)
                             },
-                            onRecoilStiffness = { stiffness ->
-                                AuroraQsContract.writeSecureInt(context, AuroraQsContract.KEY_PRISM_RECOIL_STIFFNESS, stiffness)
-                                config = config.copy(recoilStiffness = stiffness)
+                            onRecoilStiffnessPreview = { stiffness -> config = config.copy(recoilStiffness = stiffness) },
+                            onRecoilStiffnessCommit = {
+                                AuroraQsContract.writeSecureInt(context, AuroraQsContract.KEY_PRISM_RECOIL_STIFFNESS, config.recoilStiffness)
                             },
-                            onRecoilDamping = { dampingX100 ->
-                                AuroraQsContract.writeSecureInt(context, AuroraQsContract.KEY_PRISM_RECOIL_DAMPING_X100, dampingX100)
-                                config = config.copy(recoilDampingX100 = dampingX100)
+                            onRecoilDampingPreview = { dampingX100 -> config = config.copy(recoilDampingX100 = dampingX100) },
+                            onRecoilDampingCommit = {
+                                AuroraQsContract.writeSecureInt(context, AuroraQsContract.KEY_PRISM_RECOIL_DAMPING_X100, config.recoilDampingX100)
                             },
                         )
                     }
@@ -435,6 +474,40 @@ private fun QsStudioRoot(
         }
     }
 }
+
+/**
+ * Copies the user-picked image into shared `MediaStore` (`Pictures/QSTileImage`) so SystemUI
+ * (running under a different UID) can decode it reliably across reboots without SAF URI permission errors.
+ */
+private fun copyImageToSharedMediaStore(context: Context, sourceUri: Uri): Uri? = runCatching {
+    val resolver = context.contentResolver
+    val mime = resolver.getType(sourceUri)?.takeIf { it.startsWith("image/") } ?: "image/jpeg"
+    val ext = when {
+        mime.contains("png") -> "png"
+        mime.contains("webp") -> "webp"
+        else -> "jpg"
+    }
+    val values = ContentValues().apply {
+        put(MediaStore.Images.Media.DISPLAY_NAME, "qs_tile_fill_${System.currentTimeMillis()}.$ext")
+        put(MediaStore.Images.Media.MIME_TYPE, mime)
+        put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/QSTileImage")
+        put(MediaStore.Images.Media.IS_PENDING, 1)
+    }
+    val destUri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
+    val copied = resolver.openInputStream(sourceUri)?.use { input ->
+        resolver.openOutputStream(destUri)?.use { output ->
+            input.copyTo(output)
+            true
+        } ?: false
+    } ?: false
+    if (!copied) {
+        resolver.delete(destUri, null, null)
+        return null
+    }
+    val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+    resolver.update(destUri, done, null, null)
+    destUri
+}.getOrNull()
 
 @Composable
 private fun QsPreviewStage(
@@ -543,13 +616,13 @@ private fun QsPreviewStage(
                         }
                     }
                 }
-                if (config.widgetsPagerEnabled && config.widgetsPagerIndicator) {
+                if (config.widgetsPagerEnabled && config.widgetsPagerIndicator && config.widgetSpecs.size > 1) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        repeat(3) { dot ->
+                        repeat(config.widgetSpecs.size.coerceAtMost(6)) { dot ->
                             Box(
                                 modifier = Modifier
                                     .padding(horizontal = 3.dp)
@@ -614,10 +687,16 @@ private fun PresetsAndSurfacePanel(
     onPreset: (String) -> Unit,
     onQsStyle: (Int) -> Unit,
     onSurfaceMaterial: (String) -> Unit,
-    onBlurPct: (Int) -> Unit,
-    onRimGlowPct: (Int) -> Unit,
-    onTileRadiusActive: (Int) -> Unit,
-    onTileRadiusInactive: (Int) -> Unit,
+    onBlurPreview: (Int) -> Unit,
+    onBlurCommit: () -> Unit,
+    onRimGlowPreview: (Int) -> Unit,
+    onRimGlowCommit: () -> Unit,
+    onTileRadiusActivePreview: (Int) -> Unit,
+    onTileRadiusActiveCommit: () -> Unit,
+    onTileRadiusInactivePreview: (Int) -> Unit,
+    onTileRadiusInactiveCommit: () -> Unit,
+    onSliderRadiusPreview: (Int) -> Unit,
+    onSliderRadiusCommit: () -> Unit,
     onImageFillToggle: (Boolean) -> Unit,
     onPickImageFill: () -> Unit,
     onClearImageFill: () -> Unit,
@@ -654,7 +733,7 @@ private fun PresetsAndSurfacePanel(
         )
         QsToggleRow(
             title = "激活磁贴与滑块自定义图片填充（MistOS）",
-            subtitle = if (config.imageFillUri.isNotBlank()) "已设置贴图，自动计算前景反差色" else "用自选图片替代主色填充激活态磁贴与滑块",
+            subtitle = if (config.imageFillUri.isNotBlank()) "已设置贴图（Pictures/QSTileImage），自动计算反差色" else "用自选图片替代主色填充激活态磁贴与滑块",
             checked = config.imageFillEnabled,
             onCheckedChange = onImageFillToggle,
         )
@@ -676,10 +755,11 @@ private fun PresetsAndSurfacePanel(
                 Text("清除贴图")
             }
         }
-        QsIntSliderRow("QS 背景模糊半径", "${config.blurRadiusPct}%", config.blurRadiusPct, 0..100, onBlurPct)
-        QsIntSliderRow("方向性发光描边强度", "${config.rimGlowPct}%", config.rimGlowPct, 0..100, onRimGlowPct)
-        QsIntSliderRow("激活磁贴圆角", "${config.tileRadiusActiveDp} dp", config.tileRadiusActiveDp, 8..32, onTileRadiusActive)
-        QsIntSliderRow("未激活磁贴圆角", "${config.tileRadiusInactiveDp} dp", config.tileRadiusInactiveDp, 8..32, onTileRadiusInactive)
+        QsIntSliderRow("QS 背景模糊半径", "${config.blurRadiusPct}%", config.blurRadiusPct, 0..100, onBlurPreview, onBlurCommit)
+        QsIntSliderRow("方向性发光描边强度", "${config.rimGlowPct}%", config.rimGlowPct, 0..100, onRimGlowPreview, onRimGlowCommit)
+        QsIntSliderRow("激活磁贴圆角", "${config.tileRadiusActiveDp} dp", config.tileRadiusActiveDp, 8..32, onTileRadiusActivePreview, onTileRadiusActiveCommit)
+        QsIntSliderRow("未激活磁贴圆角", "${config.tileRadiusInactiveDp} dp", config.tileRadiusInactiveDp, 8..32, onTileRadiusInactivePreview, onTileRadiusInactiveCommit)
+        QsIntSliderRow("滑块圆角半径", "${config.sliderRadiusDp} dp", config.sliderRadiusDp, 8..32, onSliderRadiusPreview, onSliderRadiusCommit)
         OutlinedButton(onClick = onResetAll, modifier = Modifier.fillMaxWidth()) {
             Text("↺ 恢复全部控制中心默认配置")
         }
@@ -691,9 +771,18 @@ private fun LayoutAndSlidersPanel(
     config: AuroraQsContract.Config,
     onPanelMode: (Int) -> Unit,
     onLeftSide: (Boolean) -> Unit,
-    onQsColumns: (Int) -> Unit,
-    onQsRows: (Int) -> Unit,
-    onHeaderMargin: (Int) -> Unit,
+    onQqsColumnsPreview: (Int) -> Unit,
+    onQqsColumnsCommit: () -> Unit,
+    onQqsRowsPreview: (Int) -> Unit,
+    onQqsRowsCommit: () -> Unit,
+    onQsColumnsPreview: (Int) -> Unit,
+    onQsColumnsCommit: () -> Unit,
+    onQsRowsPreview: (Int) -> Unit,
+    onQsRowsCommit: () -> Unit,
+    onControlColumnsPreview: (Int) -> Unit,
+    onControlColumnsCommit: () -> Unit,
+    onHeaderMarginPreview: (Int) -> Unit,
+    onHeaderMarginCommit: () -> Unit,
     onShowLabels: (Boolean) -> Unit,
     onShowWeather: (Boolean) -> Unit,
     onShowDataUsage: (Boolean) -> Unit,
@@ -716,9 +805,12 @@ private fun LayoutAndSlidersPanel(
                 onCheckedChange = onLeftSide,
             )
         }
-        QsIntSliderRow("展开列数", "${config.qsTileColumns} 列", config.qsTileColumns, 2..6, onQsColumns)
-        QsIntSliderRow("展开行数", "${config.qsTileRows} 行", config.qsTileRows, 2..6, onQsRows)
-        QsIntSliderRow("Header 顶部边距", "${config.headerTopMarginDp} dp", config.headerTopMarginDp, 0..40, onHeaderMargin)
+        QsIntSliderRow("QQS 快捷栏列数", "${config.qqsTileColumns} 列", config.qqsTileColumns, 2..6, onQqsColumnsPreview, onQqsColumnsCommit)
+        QsIntSliderRow("QQS 快捷栏行数", "${config.qqsTileRows} 行", config.qqsTileRows, 1..3, onQqsRowsPreview, onQqsRowsCommit)
+        QsIntSliderRow("QS 展开列数", "${config.qsTileColumns} 列", config.qsTileColumns, 2..6, onQsColumnsPreview, onQsColumnsCommit)
+        QsIntSliderRow("QS 展开行数", "${config.qsTileRows} 行", config.qsTileRows, 2..6, onQsRowsPreview, onQsRowsCommit)
+        QsIntSliderRow("控件列数（滑块/媒体）", "${config.qsControlColumns} 列", config.qsControlColumns, 1..4, onControlColumnsPreview, onControlColumnsCommit)
+        QsIntSliderRow("Header 顶部边距", "${config.headerTopMarginDp} dp", config.headerTopMarginDp, 0..40, onHeaderMarginPreview, onHeaderMarginCommit)
         QsToggleRow("显示磁贴文字标签", "隐藏后呈现更紧凑的纯图标矩阵", config.showTileLabels, onShowLabels)
         QsToggleRow("Header 显示天气", "复用 OmniJaws 天气源", config.showWeather, onShowWeather)
         QsToggleRow("Header 显示当日流量", "实时显示移动数据/Wi-Fi 消耗", config.showDataUsage, onShowDataUsage)
@@ -750,13 +842,15 @@ private fun RisingWidgetsPanel(
     onPagerEnabled: (Boolean) -> Unit,
     onPagerIndicator: (Boolean) -> Unit,
     onShareImageFill: (Boolean) -> Unit,
-    onWidgetRadius: (Int) -> Unit,
+    onHaptics: (Boolean) -> Unit,
+    onWidgetRadiusPreview: (Int) -> Unit,
+    onWidgetRadiusCommit: () -> Unit,
     onUpdateSpecs: (List<AuroraQsContract.WidgetSpec>) -> Unit,
 ) {
     QsSectionCard("RisingOS Compose 小组件（AxQsMixedGrid 原生融合）") {
         QsToggleRow(
             title = "启用 RisingOS 小组件",
-            subtitle = "作为一等 Compose 控件加入 AxQsMixedGrid，支持拖拽与跨度缩放",
+            subtitle = "作为一等 Compose 控件加入 AxQsMixedGrid，支持排序与跨度缩放",
             checked = config.widgetsEnabled,
             onCheckedChange = onEnabled,
         )
@@ -778,13 +872,25 @@ private fun RisingWidgetsPanel(
             checked = config.widgetsShareImageFill,
             onCheckedChange = onShareImageFill,
         )
-        QsIntSliderRow("小组件圆角半径", "${config.widgetRadiusDp} dp", config.widgetRadiusDp, 12..36, onWidgetRadius)
+        QsToggleRow(
+            title = "小组件交互触觉反馈",
+            subtitle = "点击与调节小组件时触发轻量振感",
+            checked = config.widgetsHaptics,
+            onCheckedChange = onHaptics,
+        )
+        QsIntSliderRow("小组件圆角半径", "${config.widgetRadiusDp} dp", config.widgetRadiusDp, 12..36, onWidgetRadiusPreview, onWidgetRadiusCommit)
     }
 
-    QsSectionCard("已启用小组件与跨度编排") {
-        AuroraQsContract.WIDGET_CATALOG.forEach { widgetId ->
-            val current = config.widgetSpecs.firstOrNull { it.id == widgetId }
+    QsSectionCard("小组件开关、排序与跨度编排") {
+        // Show enabled widgets first in their active order, then disabled ones
+        val enabledIds = config.widgetSpecs.map { it.id }
+        val orderedIds = enabledIds + AuroraQsContract.WIDGET_CATALOG.filterNot { it in enabledIds }
+
+        orderedIds.forEach { widgetId ->
+            val enabledIdx = config.widgetSpecs.indexOfFirst { it.id == widgetId }
+            val current = config.widgetSpecs.getOrNull(enabledIdx)
             val isEnabled = current != null
+
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -792,10 +898,35 @@ private fun RisingWidgetsPanel(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = widgetLabel(widgetId),
+                        text = if (isEnabled) "${enabledIdx + 1}. ${widgetLabel(widgetId)}" else widgetLabel(widgetId),
                         style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
+                        fontWeight = if (isEnabled) FontWeight.SemiBold else FontWeight.Normal,
+                        modifier = Modifier.weight(1f),
                     )
+                    if (isEnabled) {
+                        TextButton(
+                            onClick = {
+                                if (enabledIdx > 0) {
+                                    val mutable = config.widgetSpecs.toMutableList()
+                                    val item = mutable.removeAt(enabledIdx)
+                                    mutable.add(enabledIdx - 1, item)
+                                    onUpdateSpecs(mutable)
+                                }
+                            },
+                            enabled = enabledIdx > 0,
+                        ) { Text("↑") }
+                        TextButton(
+                            onClick = {
+                                if (enabledIdx < config.widgetSpecs.lastIndex) {
+                                    val mutable = config.widgetSpecs.toMutableList()
+                                    val item = mutable.removeAt(enabledIdx)
+                                    mutable.add(enabledIdx + 1, item)
+                                    onUpdateSpecs(mutable)
+                                }
+                            },
+                            enabled = enabledIdx < config.widgetSpecs.lastIndex,
+                        ) { Text("↓") }
+                    }
                     Switch(
                         checked = isEnabled,
                         onCheckedChange = { checked ->
@@ -842,8 +973,10 @@ private fun MediaAndMotionPanel(
     onSeekbarStyle: (Int) -> Unit,
     onCosShaders: (Boolean) -> Unit,
     onTileAnim: (String) -> Unit,
-    onRecoilStiffness: (Int) -> Unit,
-    onRecoilDamping: (Int) -> Unit,
+    onRecoilStiffnessPreview: (Int) -> Unit,
+    onRecoilStiffnessCommit: () -> Unit,
+    onRecoilDampingPreview: (Int) -> Unit,
+    onRecoilDampingCommit: () -> Unit,
 ) {
     QsSectionCard("媒体进度条与 Shader 光影（MistOS / Lunaris）") {
         Text("媒体进度条样式（实时热切换）", style = MaterialTheme.typography.labelLarge)
@@ -877,13 +1010,14 @@ private fun MediaAndMotionPanel(
             labelOf = ::tileAnimLabel,
             onSelect = onTileAnim,
         )
-        QsIntSliderRow("Recoil 弹簧刚度", "${config.recoilStiffness}", config.recoilStiffness, 150..900, onRecoilStiffness)
+        QsIntSliderRow("Recoil 弹簧刚度", "${config.recoilStiffness}", config.recoilStiffness, 150..900, onRecoilStiffnessPreview, onRecoilStiffnessCommit)
         QsIntSliderRow(
             label = "Recoil 阻尼比",
             valueText = String.format(Locale.US, "%.2f", config.recoilDampingRatio),
             value = config.recoilDampingX100,
             range = 50..100,
-            onValueChange = onRecoilDamping,
+            onValueChange = onRecoilDampingPreview,
+            onValueChangeFinished = onRecoilDampingCommit,
         )
     }
 }
@@ -939,6 +1073,7 @@ private fun QsIntSliderRow(
     value: Int,
     range: IntRange,
     onValueChange: (Int) -> Unit,
+    onValueChangeFinished: () -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -951,6 +1086,7 @@ private fun QsIntSliderRow(
         Slider(
             value = value.coerceIn(range.first, range.last).toFloat(),
             onValueChange = { onValueChange(it.roundToInt().coerceIn(range.first, range.last)) },
+            onValueChangeFinished = onValueChangeFinished,
             valueRange = range.first.toFloat()..range.last.toFloat(),
         )
     }
